@@ -908,6 +908,139 @@ const S = {
     await snap('s30-shop');
     await as('u_admin'); await go('home');
     ok('展示工具按鈕與虛構資料都是虛線框', ['.demo-btn', '.topbar .proto-tag'].every(sel => w.getComputedStyle(d.querySelector(sel)).borderTopStyle === 'dashed'));
+  },
+  async '31 趨勢分析的分組、基準線、誤差與生活紀錄'() {
+    const cardText = title => [...d.querySelectorAll('#view .card')].find(e => e.querySelector('.card-header')?.innerText.includes(title))?.innerText || '';
+    await as('u_sub2'); await go('history');
+    ok('預設為單一情境「靜止」', d.querySelector('#view [data-key=ctx]').value === '靜止', d.querySelector('#view [data-key=ctx]').value);
+    // 基準與最近 3 次不重疊，數值由原始紀錄另行重算
+    const calc = JSON.parse(run(`(() => { const p = recordsOf('S02').filter(r => r.context === '靜止' && r.algo === 'sim-1.1' && countable(r, view.hm)).filter((r, i, a) => r.device === a.at(-1).device); const v = rs => stats(rs.map(r => valueOf(r, view.hm).value)); const base = p.slice(0, -3).slice(-DB.settings.baselineN); return JSON.stringify({ n: base.length, base: v(base).median, now: v(p.slice(-3)).median }); })()`));
+    ok('基準線不含最近 3 次', cardText('個人基準線').includes(`先前 ${calc.n} 次`) && cardText('個人基準線').includes(`中位數 ${calc.base} `) && cardText('個人基準線').includes(`中位數 ${calc.now}，`), cardText('個人基準線') + JSON.stringify(calc));
+    ok('配對不足時顯示尚無法判斷', cardText('個人基準線').includes('尚無法判斷'), cardText('個人基準線'));
+    await click('#view [data-key=demoErr]', '虛構誤差值試看');
+    ok('試看結果標明是虛構誤差值', cardText('個人基準線').includes('試看：虛構誤差值') && /差異(未)?超過量測誤差範圍/.test(cardText('個人基準線')), cardText('個人基準線'));
+    const band = JSON.parse(run(`(() => { DB.settings.errorMinPairs = 2; const r = recordsOf('S02').filter(x => x.algo === 'sim-1.1' && x.device === 'CAM-R01' && valueOf(x, 'HR')).slice(-2); DB.references = [{ record: r[0].id, metric: 'HR', ref: valueOf(r[0], 'HR').value - 1, device: 't' }, { record: r[1].id, metric: 'HR', ref: valueOf(r[1], 'HR').value - 3, device: 't' }]; return JSON.stringify([errorBand('HR', 'sim-1.1', 'CAM-R01'), errorBand('HR', 'sim-1.0', 'CAM-R01'), errorBand('HR', 'sim-1.1', 'CAM-A01')]); })()`));
+    ok('誤差範圍只用同版本同裝置的配對', band[0].n === 2 && band[0].half === 2.76 && band[1].n === 0 && band[1].half === null && band[2].n === 0, JSON.stringify(band));
+    ok('本人看得到生活紀錄對照', cardText('生活紀錄對照').includes('肌力課') && cardText('生活紀錄對照').includes('不等於因果'), cardText('生活紀錄對照'));
+    const sessions = [...d.querySelectorAll('#view .card')].find(e => e.querySelector('.card-header')?.innerText.includes('運動前／中／後'));
+    ok('運動比較按同一天配對', sessions && sessions.querySelectorAll('tbody tr').length === 3 && sessions.innerText.includes('3 場'), sessions?.innerText);
+    const trendSets = JSON.parse(run(`JSON.stringify(Chart.getChart(document.getElementById('trend')).data.datasets.map(x => ({ band: !!x.band, label: x.label, color: x.borderColor })))`));
+    ok('趨勢圖畫出個人基準帶，圖例不出現空白項目', trendSets.filter(x => x.band).length === 2 && view().includes('淺色帶是個人基準範圍'), JSON.stringify(trendSets));
+    ok('趨勢線使用驗證過的配色', trendSets[0].color === run('SERIES[0]'), trendSets[0].color);
+    ok('運動前中後畫成每場一條線', run(`Chart.getChart(document.getElementById('exChart')).data.datasets.length`) === 3);
+    audit('s31-history');
+    await snap('s31-history');
+    await set('[data-key=ctx]', '全部');
+    ok('情境選全部時分組列出，不給合併中位數', cardText('期間摘要').includes('不合併計算') && !d.querySelector('#view .stat'), cardText('期間摘要'));
+    ok('情境選全部時不計算基準線', cardText('個人基準線').includes('請先選定單一情境'), cardText('個人基準線'));
+    ok('彙總表多出組別欄', [...d.querySelectorAll('#view th')].some(e => e.innerText.trim() === '組別'));
+    audit('s31-all');
+
+    // 低品質：之後調高品質門檻，舊的低分結果不再列入統計
+    await set('[data-key=ctx]', '靜止');
+    run(`(() => { const r = recordsOf('S02').filter(x => x.context === '靜止' && x.algo === 'sim-1.1').at(-1); r.quality = 61; DB.settings.minQuality = 65; view.lowq = false; App.render(); })()`); await sleep(200);
+    const n = run(`recordsOf('S02').filter(r => r.context === '靜止' && r.algo === 'sim-1.1' && dayDiff(DB.today, r.time) < 30 && countable(r, view.hm)).length`);
+    ok('取消排除低品質時，統計仍只算合格結果', cardText('期間摘要').includes(`有效樣本 ${n} 次`), cardText('期間摘要') + n);
+
+    // 其他身分看趨勢時不帶出生活紀錄
+    for (const uid of ['u_care', 'u_admin']) {
+      await as(uid); run("view.hsid = 'S02'"); await go('history');
+      ok(`${uid} 看不到生活紀錄對照`, !view().includes('生活紀錄對照') && !view().includes('肌力課') && !view().includes('＊'), view().slice(0, 300));
+    }
+
+    await as('u_mgr'); await go('group');
+    ok('群體分布預設單一情境與版本', d.querySelector('#view [data-key=gctx]').value && d.querySelector('#view [data-key=galgo]').value === 'sim-1.1' && view().includes('分布與中位數只計'), view().slice(0, 400));
+    const total = () => [...d.querySelectorAll('#view .table tbody tr')].reduce((x, r) => x + (+r.cells[1].innerText || 0), 0);
+    const expect = () => run(`new Set(DB.records.filter(r => r.ok && ['eng', 'adm'].includes(subjectById(r.subject).dept) && r.context === view.gctx && r.algo === view.galgo && dayDiff(DB.today, r.time) < 30 && countable(r, view.gm)).map(r => r.subject)).size`);
+    ok('分布人數等於該情境有合格資料的人數', !d.querySelector('#view #dist') || total() === expect(), total() + '/' + expect());
+    audit('s31-group');
+    await snap('s31-group');
+    // 子集合少於門檻時整頁不顯示
+    run(`(() => { const keep = recordsOf('S01')[0].subject; DB.records.forEach(r => { if (r.context === view.gctx && r.subject !== keep) r.context = '其他情境'; }); App.render(); })()`); await sleep(200);
+    ok('該情境人數過少時不顯示', view().includes('少於 5 人') && !d.querySelector('#view [data-act=exportGroup]'), view().slice(0, 300));
+
+    await fresh(); await as('u_mgr'); await go('dashboard');
+    run(`DB.records = DB.records.filter(r => !(dayDiff(DB.today, r.time) < 7 && !['S01', 'S03'].includes(r.subject))); App.render()`); await sleep(300);
+    const weekly = JSON.parse(run(`JSON.stringify(Chart.getChart(document.getElementById('d2')).data.datasets[0].data)`));
+    ok('活躍人數過少的週不顯示次數', weekly.at(-1) === null && view().includes('不顯示') && weekly.slice(0, -1).some(v => v > 0), JSON.stringify(weekly));
+  },
+  async '32 資料分析頁籤'() {
+    const tabs = () => [...d.querySelectorAll('#modtabs .modtab')].map(a => a.textContent.trim());
+    const names = run('DB.subjects.map(s => s.name)');
+    for (const uid of ['u_admin', 'u_sys', 'u_legal1']) { await as(uid); await go('home'); ok(`${uid} 看得到資料分析頁籤`, tabs().includes('資料分析'), tabs().join()); }
+    for (const uid of ['u_sub1', 'u_care', 'u_mgr', 'u_merch', 'u_pharm']) { await as(uid); await go('home'); ok(`${uid} 沒有資料分析頁籤`, !tabs().includes('資料分析'), tabs().join()); }
+
+    await as('u_admin'); await go('datamap');
+    ok('盤點列出全部資料項目', d.querySelectorAll('#view .data-map tbody tr:not(.data-group)').length === run('DATASETS.length'));
+    ok('量測紀錄筆數與資料一致', view().includes(run('okRecords().length') + ' 筆'), view().slice(0, 300));
+    ok('盤點重點列出 7 項', d.querySelectorAll('#view .finding-list li').length === 7);
+    ok('盤點頁不含受測者姓名', !names.some(n => view().includes(n)));
+    audit('s32-datamap');
+    await snap('s32-datamap');
+
+    await go('dataquality');
+    const cardTable = title => [...d.querySelectorAll('#view .card')].find(e => e.querySelector('.card-header')?.innerText.includes(title))?.querySelector('tbody');
+    const devSum = [...cardTable('依裝置').rows].reduce((n, r) => n + +r.cells[3].innerText, 0);
+    ok('各裝置量測次數加總等於成功量測數', devSum === run('okRecords().length'), devSum);
+    const hourSum = [...cardTable('依時段').rows].reduce((n, r) => n + +r.cells[1].textContent, 0);
+    ok('各時段加總等於成功量測數', hourSum === run('okRecords().length'), hourSum);
+    ok('依指標只列啟用的指標', cardTable('依指標').rows.length === run('DB.metrics.filter(m => m.enabled).length'));
+    ok('品質頁不含受測者姓名', !names.some(n => view().includes(n)));
+    ok('品質頁有三張圖', ['qReady', 'qHour', 'qAlgo'].every(id => run(`!!Chart.getChart(document.getElementById('${id}'))`)));
+    const algoSum = run(`Chart.getChart(document.getElementById('qAlgo')).data.datasets.flatMap(x => x.data).reduce((a, b) => a + b, 0)`);
+    ok('版本週圖加總等於成功量測數', algoSum === run('okRecords().length'), algoSum);
+    ok('圖表的表格版本預設收合', [...d.querySelectorAll('#view details.table-view')].length === 3 && [...d.querySelectorAll('#view details.table-view')].every(x => !x.open));
+    // 失敗的量測不算進裝置，另外註明
+    run(`DB.records.push({ id: 'MT1', subject: 'S01', time: DB.today + ' 09:00', context: '靜止', ok: false, error: '量測服務中斷' }); App.render()`); await sleep(200);
+    ok('失敗量測另外註明無法歸屬', view().includes('1 次失敗的量測沒有記裝置'), view().slice(0, 300));
+    audit('s32-quality');
+    await snap('s32-quality');
+
+    await as('u_legal1'); await go('insights');
+    const links = [...d.querySelectorAll('#view a[href^="#/"]')].map(a => a.getAttribute('href').slice(2));
+    ok('法遵只看到有權限的頁面連結', links.length > 0 && links.every(p => run(`canOpen('${p}')`)), links.join());
+    ok('沒有權限的頁面只顯示名稱', view().includes('個人趨勢與基準線') && !links.includes('history'));
+    ok('列出不建議做的項目', view().includes('不建議做') && view().includes('FR-90'));
+    audit('s32-insights');
+    await go('dataquality');
+    ok('法遵不能開資料品質', view().includes('沒有此功能權限'));
+  },
+  async '33 群體、儀表板、配對與據點圖表'() {
+    const getChart = id => run(`!!Chart.getChart(document.getElementById('${id}'))`);
+    const cardOf = title => [...d.querySelectorAll('#view .card')].find(e => e.querySelector('.card-header')?.textContent.includes(title));
+    await as('u_mgr'); await go('group');
+    const rows = [...cardOf('逐週').querySelectorAll('tbody tr')].map(r => [...r.cells].map(c => c.textContent.trim()));
+    ok('逐週偏高比例列出 8 週', rows.length === 8, rows.length);
+    ok('有顯示的週人數都達 5 人', rows.filter(r => r[2].endsWith('%')).every(r => +r[1] >= 5) && rows.some(r => r[2].endsWith('%')), JSON.stringify(rows));
+    ok('舊版本的週不顯示並說明原因', rows.some(r => r[1] === '不顯示' && r[2].includes('sim-1.1')), JSON.stringify(rows));
+    ok('逐週圖已繪製', getChart('gTrend'));
+    const shown = JSON.parse(run(`JSON.stringify(Chart.getChart(document.getElementById('gTrend')).data.datasets[0].data)`));
+    ok('圖上的值和表格一致', rows.every((r, i) => (shown[i] == null) === !r[2].endsWith('%') && (shown[i] == null || shown[i] + '%' === r[2])), JSON.stringify(shown));
+    audit('s33-group');
+    await snap('s33-group');
+    // 篩選後某週人數過少：該週不顯示
+    await set('[data-key=gsex]', '女');
+    ok('篩選後人數不足時整頁或該週不顯示', view().includes('不顯示') || view().includes('少於 5 人'), view().slice(0, 200));
+
+    await go('dashboard');
+    ok('儀表板多兩張圖', getChart('d3') && getChart('d4'));
+    const ret = JSON.parse(run(`JSON.stringify(Chart.getChart(document.getElementById('d3')).data.datasets[0].data)`));
+    ok('留存率在 0～100% 之間或不顯示', ret.every(v => v == null || (v >= 0 && v <= 100)) && ret.some(v => v != null), JSON.stringify(ret));
+
+    await as('u_admin'); await go('reference');
+    ok('一致性圖已繪製', getChart('ba'));
+    const ba = JSON.parse(run(`JSON.stringify(Chart.getChart(document.getElementById('ba')).data.datasets.map(x => ({ ref: !!x.ref, n: x.data.length })))`));
+    ok('散點數等於心率配對數', ba.filter(x => !x.ref).reduce((a, x) => a + x.n, 0) === run(`DB.references.filter(p => p.metric === 'HR').length`), JSON.stringify(ba));
+    ok('配對達 2 組的組別畫出偏差與界限', ba.filter(x => x.ref).length === 3, JSON.stringify(ba));
+    ok('一致性圖不含受測者姓名', !run('DB.subjects.map(s => s.name)').some(n => cardOf('一致性圖').textContent.includes(n)));
+    await snap('s33-reference');
+
+    await as('u_day'); await go('daycare');
+    const daily = JSON.parse(run(`JSON.stringify(Chart.getChart(document.getElementById('dcDaily')).data.datasets[0].data)`));
+    const expect = run(`(() => { const ids = visibleSubjects().filter(s => s.program === 'daycare').map(s => s.id); return Array.from({ length: 14 }, (_, i) => 13 - i).reduce((a, n) => a + new Set(DB.records.filter(r => r.ok && ids.includes(r.subject) && dayDiff(DB.today, r.time) === n).map(r => r.subject)).size, 0); })()`);
+    ok('每日報到人數加總正確', daily.length === 14 && daily.reduce((a, b) => a + b, 0) === expect, daily.join());
+    audit('s33-daycare');
+    await snap('s33-daycare');
   }
 };
 

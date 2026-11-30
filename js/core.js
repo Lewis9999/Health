@@ -1,7 +1,7 @@
 /* 共用：狀態、權限、判定規則、路由、版面。雛型的「伺服器端檢查」以前端函式模擬。 */
 'use strict';
 
-const STORE_KEY = 'health-proto-v7'; // 示範資料有變動時遞增，避免讀到舊資料
+const STORE_KEY = 'health-proto-v9'; // 示範資料有變動時遞增，避免讀到舊資料
 let DB;
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -140,6 +140,24 @@ function stats(nums) {
   return { n, mean: r(mean), median: r(median), min: s[0], max: s[n - 1], sd: r(sd) };
 }
 const enoughForTrend = recs => recs.length >= DB.settings.trendMinCount && new Set(recs.map(r => r.time.slice(0, 10))).size >= DB.settings.trendMinDays;
+/** 統計只用品質合格且有數值的結果（6.8「資料可用的前提」）。 */
+const countable = (r, code) => !!valueOf(r, code) && r.quality >= DB.settings.minQuality;
+/** 情境、演算法版本、裝置都相同的紀錄才可以合併計算。 */
+const compareKey = r => [r.context, r.algo, r.device].join('｜');
+
+/**
+ * 量測誤差範圍：同指標、同版本、同裝置的參考配對，取差值標準差 × 1.96。
+ * 固定偏差在同一人的前後比較中會相抵，所以不計入。配對數不足時 half 為 null。
+ * 這個判斷方式與最低配對數都是示範值，待場域驗證與醫護確認。
+ */
+function errorBand(code, algo, device) {
+  const diffs = DB.references.filter(p => p.metric === code).map(p => {
+    const r = DB.records.find(x => x.id === p.record);
+    return r && r.algo === algo && r.device === device && valueOf(r, code) ? valueOf(r, code).value - p.ref : null;
+  }).filter(d => d != null);
+  const enough = diffs.length >= Math.max(2, DB.settings.errorMinPairs);
+  return { n: diffs.length, half: enough ? Math.round(1.96 * stats(diffs).sd * 100) / 100 : null };
+}
 
 /* ---------- 匯出（FR-34，含試算表公式注入防護） ---------- */
 function exportCsv(name, rows) {
@@ -196,6 +214,36 @@ function modal(title, body, foot = '<button class="btn btn-secondary" data-bs-di
 }
 const closeModal = () => bootstrap.Modal.getInstance($('#modal'))?.hide();
 const closeDemoTools = () => bootstrap.Offcanvas.getInstance($('#demoDrawer'))?.hide();
+
+/* 圖表共用樣式：2px 線、髮絲格線、長條上限 24px、資料端 4px 圓角、點有 2px 底色外圈、滑過顯示同一位置的所有數值。
+   多組資料用 SERIES（已用色盲檢查工具對本頁底色驗證，最多 3 組）；鮮明的綠、黃、紅保留給健康判定與門檻線。 */
+const SERIES = ['#257de0', '#e24d8b', '#6a4ce2'];
+const SERIES_OTHER = '#8a918a'; // 超過 3 組時其餘一律灰色，靠圖例與點的形狀辨識
+const SHAPES = ['circle', 'rect', 'triangle', 'rectRot', 'star', 'crossRot', 'rectRounded', 'cross'];
+const seriesColor = i => SERIES[i] || SERIES_OTHER;
+const CHART_SURFACE = '#fffdf7';
+Object.assign(Chart.defaults, { color: '#566355', borderColor: '#e8e5d6' });
+Chart.defaults.font.family = getComputedStyle(document.documentElement).getPropertyValue('--font').trim() || Chart.defaults.font.family;
+Object.assign(Chart.defaults.elements.line, { borderWidth: 2, borderCapStyle: 'round', borderJoinStyle: 'round' });
+Object.assign(Chart.defaults.elements.point, { radius: 4, hoverRadius: 6, hitRadius: 12, borderWidth: 2, borderColor: CHART_SURFACE });
+Object.assign(Chart.defaults.elements.bar, { borderRadius: 4, borderSkipped: 'start' });
+Chart.defaults.datasets.bar.maxBarThickness = 24;
+Object.assign(Chart.defaults.interaction, { mode: 'index', intersect: false });
+/** 在長條末端標數值（文字用一般文字色，不用資料色）；fmt 回傳空字串就不標。 */
+const tipLabels = fmt => ({
+  id: 'tipLabels',
+  afterDatasetsDraw(c) {
+    const { ctx } = c, horizontal = c.options.indexAxis === 'y';
+    ctx.save(); ctx.fillStyle = '#23362a'; ctx.font = `600 12px ${Chart.defaults.font.family}`;
+    c.data.datasets.forEach((ds, di) => c.getDatasetMeta(di).data.forEach((bar, i) => {
+      const text = ds.data[i] == null ? '' : fmt(ds.data[i], i, di);
+      if (!text) return;
+      if (horizontal) { ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillText(text, bar.x + 6, bar.y); }
+      else { ctx.textAlign = 'center'; ctx.textBaseline = 'bottom'; ctx.fillText(text, bar.x, bar.y - 4); }
+    }));
+    ctx.restore();
+  }
+});
 
 let charts = [];
 function chart(id, config) {

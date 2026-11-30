@@ -38,6 +38,14 @@ const MODULES = [
     ]
   },
   {
+    id: 'analysis', name: '資料分析', icon: 'bar-chart-line', color: '#55602f', tint: '#ecede0', spec: '規格 6.4、6.8、7、NFR-07',
+    desc: '資料盤點、資料品質與可再提供的分析',
+    sections: [
+      { name: '資料現況', pages: { datamap: '收集與衍生的資料、筆數與缺口', dataquality: '各場景、裝置、時段與指標的資料量和品質' } },
+      { name: '分析規劃', pages: { insights: '可再提供的分析、前提與建議順序' } }
+    ]
+  },
+  {
     id: 'admin', name: '系統設定', icon: 'gear', color: '#6a5742', tint: '#eeeadf', spec: '規格 6.3、6.7、8',
     desc: '指標、門檻、裝置、權限、稽核與地端部署',
     sections: [

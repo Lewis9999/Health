@@ -222,8 +222,23 @@ body.kiosk.has-guide .content { padding-bottom: 24px; }
 .metric-card.j-alert { border-left-color: #dc2626; background: #fef2f2; }
 .metric-card.j-na { border-left-color: #94a3b8; background: #f8fafc; }
 .metric-card .val { font-family: var(--num); font-size: 2rem; font-weight: 600; color: var(--ink); }
+/* 資料分析 */
+.data-map { min-width: 900px; font-size: .875rem; }
+.data-map tbody th { font-weight: 600; min-width: 150px; }
+.data-map tbody th small { display: block; font-weight: 400; color: var(--muted); }
+.data-map .data-group th { background: var(--mod-tint); }
+.data-map .data-group small { display: inline; margin-left: 8px; }
+.sens { display: inline-block; padding: 0 6px; border: 1px solid var(--muted); border-radius: 4px; font-size: .75rem; white-space: nowrap; color: var(--ink); }
+.sens-health { border-color: var(--ink); font-weight: 600; }
+.sens-infer { border-style: dashed; border-color: var(--ink); }
+.finding-list { padding-left: 1.25rem; }
+.finding-list li { margin-bottom: .625rem; }
+.finding-list p { margin: 2px 0 0; }
+@media print { .data-map { min-width: 0; font-size: 8pt; } }
 .stat { font-family: var(--num); font-size: 1.875rem; font-weight: 600; color: var(--ink); }
 .chart-box { position: relative; height: 240px; }
+.chart-box.chart-sm { height: 200px; }
+.table-view > summary { font-size: .8125rem; color: var(--muted); cursor: pointer; }
 .tag { font-size: 11px; font-weight: 500; }
 .flow { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; font-size: 12px; }
 .flow span { padding: 3px 10px; border-radius: 4px; background: var(--paper); color: var(--muted); }

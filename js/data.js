@@ -124,6 +124,19 @@ function buildSeed() {
       });
     }
   }
+  // 個人趨勢示範用（固定值，不取亂數，不影響上面的示範數值）：林長青近 30 天的靜止量測，以及三場同一天的運動前、中、後
+  const extra = (day, hhmm, context, v) => records.push({
+    id: 'M' + String(rid++).padStart(5, '0'), subject: 'S02', time: daysAgo(day) + ' ' + hhmm, context, mode: '快速', site: '健身中心 1F',
+    device: 'CAM-R01', algo: 'sim-1.1', operator: '操作員小周', consent: consents.find(c => c.subject === 'S02').id, quality: 90, ok: true,
+    raw: { HR: v[0], SBP: v[1], DBP: v[2], SPO2: v[3], LAC: v[4] }
+  });
+  [[28, 69, 132], [25, 71, 134], [21, 70, 131], [17, 68, 133], [13, 71, 132], [9, 72, 134], [6, 73, 133]]
+    .forEach(([day, hr, sbp]) => extra(day, '08:20', '靜止', [hr, sbp, 80, 96, 1.4]));
+  [[20, 0], [12, 1], [5, -1]].forEach(([day, d]) => {
+    extra(day, '09:25', '運動前', [72 + d, 132 + d, 80, 96, 1.4]);
+    extra(day, '09:55', '運動中', [88 + d, 134 + d, 82, 95, 1.9]);
+    extra(day, '10:25', '運動後', [79 + d, 133 + d, 81, 96, 1.7]);
+  });
   records.sort((a, b) => a.time.localeCompare(b.time));
 
   const users = [
@@ -190,12 +203,15 @@ function buildSeed() {
   return {
     today: fmt(today), depts, subjects, consentForms, consents, metrics, thresholds, records, users,
     currentUser: 'u_admin',
-    settings: { smallGroup: 5, trendMinDays: 3, trendMinCount: 5, minQuality: 60, retestRequired: true, approvedHost: 'https://measure.intra.local', measureHost: 'https://measure.intra.local', baselineN: 10, overdueHours: 4, assistantOn: true, reviewRemindDays: 30, emailNotify: false, daycareAbsentDays: 3 },
+    settings: { smallGroup: 5, trendMinDays: 3, trendMinCount: 5, minQuality: 60, retestRequired: true, approvedHost: 'https://measure.intra.local', measureHost: 'https://measure.intra.local', baselineN: 10, overdueHours: 4, assistantOn: true, reviewRemindDays: 30, emailNotify: false, daycareAbsentDays: 3, errorMinPairs: 30 },
     alerts: [], notifications: [], mails: [], accessLog: [], exportLog: [], blocked: [],
     references: [
       { record: records.filter(r => r.subject === 'S01').slice(-1)[0].id, metric: 'HR', ref: 76, device: '指夾式脈搏血氧儀（示範）' },
       { record: records.filter(r => r.subject === 'S01').slice(-1)[0].id, metric: 'SBP', ref: 124, device: '上臂式血壓計（示範）' },
-      { record: records.filter(r => r.subject === 'S02').slice(-1)[0].id, metric: 'HR', ref: 69, device: '指夾式脈搏血氧儀（示範）' }
+      { record: records.filter(r => r.subject === 'S02').slice(-1)[0].id, metric: 'HR', ref: 69, device: '指夾式脈搏血氧儀（示範）' },
+      // 一致性圖示範：林長青另 8 次新版量測的心率配對（差值固定，不取亂數）
+      ...records.filter(r => r.subject === 'S02' && r.algo === 'sim-1.1' && r.quality >= 60).slice(-9, -1)
+        .map((r, i) => ({ record: r.id, metric: 'HR', ref: r.raw.HR + [-2, 1, 3, -1, 0, 2, -3, 1][i], device: '指夾式脈搏血氧儀（示範）' }))
     ],
     sites: ['橋梁工地 A 區', '健身中心 1F', '總公司健康角', '社區照顧據點', '社區藥局（示範）'],
     devices: [
@@ -209,7 +225,9 @@ function buildSeed() {
     family: { S32: { name: '孫家屬（兒子）', view: true }, S33: { name: '杜家屬（女兒）', view: true }, S35: { name: '魏家屬（孫女）', view: true }, S36: { name: '童家屬（兒子）', view: false } },
     familyMsgs: [],
     wbgt: [{ time: '2026-11-25 10:00', site: '橋梁工地 A 區', wbgt: 28.6, temp: 31.2, rh: 68, source: '手動輸入' }],
-    lifelogs: [{ subject: 'S01', date: daysAgo(1), sleep: 6, exercise: '無', caffeine: 2, med: '無', discomfort: '無' }],
+    lifelogs: [{ subject: 'S01', date: daysAgo(1), sleep: 6, exercise: '無', caffeine: 2, med: '無', discomfort: '無' },
+      ...[[6, 5.5, 2, '健走 20 分鐘'], [9, 7, 1, '無'], [13, 7.5, 1, '肌力課'], [21, 6, 0, '無']]
+        .map(([day, sleep, caffeine, exercise]) => ({ subject: 'S02', date: daysAgo(day), sleep, exercise, caffeine, med: '無', discomfort: '無' }))],
     recConsent: { S01: { on: false, topics: [] }, S02: { on: true, topics: ['血壓', '乳酸'], time: daysAgo(20) } },
     screening: { S02: { date: daysAgo(20), flags: [] } },
     recLog: [], products, rules,

@@ -38,7 +38,7 @@ const queueTag = path => { const n = queueCount(path); return n ? `<span class="
 const pageNote = (key, body) => `<div class="page-note"><span>${key}</span><details class="page-help"><summary><i class="bi bi-info-circle" aria-hidden="true"></i> 說明</summary><p>${body}</p></details></div>`;
 
 // 收合的內容在紙本上也要看得到：列印前展開，印完還原
-const PRINT_DETAILS = '#view details.page-help, #view details.flow-note';
+const PRINT_DETAILS = '#view details.page-help, #view details.flow-note, #view details.table-view';
 addEventListener('beforeprint', () => document.querySelectorAll(PRINT_DETAILS).forEach(d => { if (!d.open) { d.open = true; d.dataset.printOpened = '1'; } }));
 addEventListener('afterprint', () => document.querySelectorAll('#view details[data-print-opened]').forEach(d => { d.open = false; delete d.dataset.printOpened; }));
 

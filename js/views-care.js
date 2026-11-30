@@ -60,9 +60,9 @@ function groupFilter(f, deptScope) {
   return DB.subjects.filter(s => deptScope.includes(s.dept) && (f.dept === '全部' || s.dept === f.dept) && (f.age === '全部' || ageGroup(s.age) === f.age) && (f.sex === '全部' || s.sex === f.sex));
 }
 /** 小群組不顯示；若「上層範圍扣掉本次篩選」剩 1～4 人也不顯示，避免相減推出個人（FR-74）。 */
-function suppression(f, scope) {
+function suppression(f, scope, match = () => true) {
   const min = DB.settings.smallGroup;
-  const withData = list => list.filter(s => recordsOf(s.id).some(r => dayDiff(DB.today, r.time) < 30)).length;
+  const withData = list => list.filter(s => recordsOf(s.id).some(r => dayDiff(DB.today, r.time) < 30 && match(r))).length;
   const n = withData(groupFilter(f, scope));
   if (n < min) return `符合條件且有資料的人數少於 ${min} 人，不顯示以避免推知個人。`;
   const active = ['dept', 'age', 'sex'].filter(k => f[k] !== '全部');
@@ -81,20 +81,30 @@ route('group', {
     view.gm ??= 'SBP';
     const metrics = visibleMetrics().filter(m => m.level !== '實驗中');
     if (!metrics.find(m => m.code === view.gm)) view.gm = metrics[0]?.code;
+    // 分布只用單一情境與單一版本；預設選可視範圍內「有合格資料人數」最多的情境
+    view.galgo ??= 'sim-1.1';
+    const inScope = DB.subjects.filter(s => scope.includes(s.dept)).flatMap(s => recordsOf(s.id)).filter(r => dayDiff(DB.today, r.time) < 30);
+    const contexts = [...new Set(inScope.map(r => r.context))];
+    const headcount = c => new Set(inScope.filter(r => r.context === c && r.algo === view.galgo && countable(r, view.gm)).map(r => r.subject)).size;
+    if (!contexts.includes(view.gctx)) view.gctx = [...contexts].sort((a, b) => headcount(b) - headcount(a))[0];
+    const match = r => r.context === view.gctx && r.algo === view.galgo && countable(r, view.gm);
     const filters = card('', `<div class="row g-2"><div class="col-md-3"><label class="form-label">單位</label><select class="form-select" data-change="setView" data-key="gdept">${opts([['全部', '全部（可視範圍）'], ...scope.map(d => [d, DB.depts[d]])], f.dept)}</select></div>
       <div class="col-md-3"><label class="form-label">年齡層</label><select class="form-select" data-change="setView" data-key="gage">${opts(['全部', '39歲以下', '40–64歲', '65歲以上'], f.age)}</select></div>
       <div class="col-md-3"><label class="form-label">性別</label><select class="form-select" data-change="setView" data-key="gsex">${opts(['全部', '男', '女'], f.sex)}</select></div>
-      <div class="col-md-3"><label class="form-label">指標</label><select class="form-select" data-change="setView" data-key="gm">${opts(metrics.map(m => [m.code, m.name]), view.gm)}</select></div></div>`);
-    const reason = suppression(f, scope);
+      <div class="col-md-3"><label class="form-label">指標</label><select class="form-select" data-change="setView" data-key="gm">${opts(metrics.map(m => [m.code, m.name]), view.gm)}</select></div>
+      <div class="col-md-3"><label class="form-label">情境（分布用）</label><select class="form-select" data-change="setView" data-key="gctx">${opts(contexts, view.gctx)}</select></div>
+      <div class="col-md-3"><label class="form-label">演算法版本（分布用）</label><select class="form-select" data-change="setView" data-key="galgo">${opts(['sim-1.1', 'sim-1.0'], view.galgo)}</select></div></div>`);
+    // 整體人數與分布用到的子集合都要通過小群組限制
+    const reason = suppression(f, scope) || suppression(f, scope, match);
     if (reason) { el.innerHTML = filters + card('', `<div class="alert alert-warning mb-0"><i class="bi bi-eye-slash me-1"></i>${reason}</div>`) + '<p class="small text-muted">可試：單位選「行政部」（少於 5 人）。</p>'; return; }
 
     const people = groupFilter(f, scope);
     const recs = people.flatMap(s => recordsOf(s.id)).filter(r => dayDiff(DB.today, r.time) < 30);
     const measured = new Set(recs.map(r => r.subject)).size;
     // 以「每人中位數」做分布，避免量測次數多的人權重過大
-    const perPerson = people.map(s => stats(recs.filter(r => r.subject === s.id && valueOf(r, view.gm) && r.quality >= DB.settings.minQuality).map(r => valueOf(r, view.gm).value))?.median).filter(v => v != null);
+    const perPerson = people.map(s => stats(recs.filter(r => r.subject === s.id && match(r)).map(r => valueOf(r, view.gm).value))?.median).filter(v => v != null);
     const st = stats(perPerson);
-    const alertCount = DB.alerts.filter(a => people.some(s => s.id === a.subject)).length;
+    const alertCount = DB.alerts.filter(a => dayDiff(DB.today, a.time) < 30 && people.some(s => s.id === a.subject)).length;
     const hide = c => c > 0 && c < DB.settings.smallGroup ? `<${DB.settings.smallGroup}` : c;
     // 依通用門檻分三類；不用實際最小、最大值當區間端點，避免露出個人數值
     const thr = DB.thresholds.filter(t => t.metric === view.gm && t.ageGroup === '全部' && t.sex === '全部' && t.context === '全部' && t.site === '全部').sort((a, b) => b.version - a.version)[0];
@@ -105,11 +115,37 @@ route('group', {
     const small = hist.some(c => c > 0 && c < DB.settings.smallGroup);
     const shown = hist.map(c => small ? (c === 0 || c >= DB.settings.smallGroup ? '不顯示' : hide(c)) : c);
     el.innerHTML = `${filters}<div class="row">
-      ${[['量測率（近30天）', Math.round(measured / people.length * 100) + '%'], ['有量測人數', measured], ['每人中位數之中位數', st ? st.median : '資料不足'], ['警示件數', hide(alertCount)]].map(([t, v]) => `<div class="col-6 col-md-3">${card('', `<div class="small text-muted">${t}</div><div class="stat">${v}</div>`)}</div>`).join('')}</div>
-      ${card(`${esc(metricBy(view.gm).name)} 分布（以每人中位數計，依門檻 ${thrText(thr)} 分類）`, `${small ? `<div class="alert alert-warning py-2 small">有分類人數少於 ${DB.settings.smallGroup} 人，不繪圖；其他非零分類一併不顯示，避免用總數相減推回。</div>` : '<div class="chart-box"><canvas id="dist"></canvas></div>'}${table(['分類', '人數'], labels.map((l, i) => [l, esc(shown[i])]))}<p class="small text-muted mt-2 mb-0">不提供個人下鑽。</p>`,
+      ${[['量測率（近30天）', Math.round(measured / people.length * 100) + '%'], ['有量測人數（近30天）', measured], ['每人中位數之中位數', st ? st.median : '資料不足'], ['警示件數（近30天）', hide(alertCount)]].map(([t, v]) => `<div class="col-6 col-md-3">${card('', `<div class="small text-muted">${t}</div><div class="stat">${v}</div>`)}</div>`).join('')}</div>
+      ${card(`${esc(metricBy(view.gm).name)} 分布（以每人中位數計，依門檻 ${thrText(thr)} 分類）`, `${small ? `<div class="alert alert-warning py-2 small">有分類人數少於 ${DB.settings.smallGroup} 人，不繪圖；其他非零分類一併不顯示，避免用總數相減推回。</div>` : '<div class="chart-box"><canvas id="dist"></canvas></div>'}${table(['分類', '人數'], labels.map((l, i) => [l, esc(shown[i])]))}<p class="small text-muted mt-2 mb-0">分布與中位數只計「${esc(view.gctx)}」、${esc(view.galgo)}、近 30 天品質合格的結果；量測率、人數與警示件數不分情境和版本。裝置沒有分開。不提供個人下鑽。</p>`,
         '<button class="btn btn-sm btn-outline-success no-print" data-act="exportGroup">匯出彙總 CSV</button> <button class="btn btn-sm btn-outline-secondary no-print" data-act="printPage">列印／PDF</button>')}`;
-    view.groupExport = { name: view.gm, rows: [['分類', '人數'], ...labels.map((l, i) => [l, shown[i]])] };
-    if (!small) chart('dist', { type: 'bar', data: { labels, datasets: [{ label: '人數', data: hist, backgroundColor: moduleById('health').color }] }, options: { scales: { y: { beginAtZero: true, ticks: { precision: 0 } } } } });
+    view.groupExport = { name: `${view.gm}_${view.gctx}_${view.galgo}_近30天`, rows: [['分類', '人數'], ...labels.map((l, i) => [l, shown[i]])] };
+    if (!small) chart('dist', { type: 'bar', data: { labels, datasets: [{ label: '人數', data: hist, backgroundColor: moduleById('health').color }] }, options: { layout: { padding: { top: 18 } }, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, ticks: { precision: 0 } }, x: { grid: { display: false } } } }, plugins: [tipLabels(v => String(v))] });
+
+    // 逐週偏高比例：每週都套用和分布相同的小群組規則，並檢查和上層範圍相減後的人數
+    const min = DB.settings.smallGroup;
+    const weekRecs = (list, w) => list.flatMap(s => recordsOf(s.id)).filter(r => Math.floor(dayDiff(DB.today, r.time) / 7) === w && match(r));
+    const weekly = Array.from({ length: 8 }, (_, i) => 7 - i).map(w => {
+      const label = w === 0 ? '本週' : `${w} 週前`, rs = weekRecs(people, w);
+      const meds = people.map(s => stats(rs.filter(r => r.subject === s.id).map(r => valueOf(r, view.gm).value))?.median).filter(v => v != null);
+      const n = meds.length, cls = [0, 0, 0];
+      meds.forEach(v => cls[thr?.watchLo != null && v < thr.watchLo ? 0 : thr?.watchHi != null && v > thr.watchHi ? 2 : 1]++);
+      if (!n) return { label, why: `沒有 ${view.galgo} 的資料` };
+      if (n < min || cls.some(c => c > 0 && c < min)) return { label, why: `人數或分類少於 ${min} 人` };
+      const leak = ['dept', 'age', 'sex'].filter(k => f[k] !== '全部').some(k => { const d = new Set(weekRecs(groupFilter({ ...f, [k]: '全部' }, scope), w).map(r => r.subject)).size - n; return d > 0 && d < min; });
+      if (leak) return { label, why: '和上層範圍相減可能推出個人' };
+      return { label, n, pct: Math.round(cls[2] / n * 100) };
+    });
+    const lastShown = weekly.map(x => x.pct != null).lastIndexOf(true);
+    el.insertAdjacentHTML('beforeend', card(`${esc(metricBy(view.gm).name)}：高於注意上限的人數比例（逐週）`,
+      `${weekly.some(x => x.pct != null) ? '<div class="chart-box chart-sm"><canvas id="gTrend"></canvas></div>' : '<div class="alert alert-secondary py-2 small">每一週都不符合顯示條件，不繪圖。</div>'}
+      ${tableView(table(['週', '有資料人數', '高於注意上限'], weekly.map(x => x.pct != null ? [x.label, x.n, x.pct + '%'] : [x.label, '不顯示', esc(x.why)])))}
+      <p class="small text-muted mt-2 mb-0">只計「${esc(view.gctx)}」、${esc(view.galgo)}、品質合格的結果，每人每週取中位數，依門檻 ${thrText(thr)}。人數或任一分類少於 ${min} 人、或和上層範圍相減可能推出個人的週不顯示。自願量測的人不代表全體，比例變化不代表任何介入的效果。</p>`));
+    if (weekly.some(x => x.pct != null)) {
+      chart('gTrend', { type: 'line', data: { labels: weekly.map(x => x.label), datasets: [{ label: '高於注意上限', data: weekly.map(x => x.pct ?? null), borderColor: moduleById('health').color, backgroundColor: moduleById('health').color, spanGaps: false }] },
+        options: { layout: { padding: { top: 18 } }, plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => `高於注意上限 ${c.raw}%（${weekly[c.dataIndex].n} 人）` } } },
+          scales: { y: { min: 0, max: 100, ticks: { callback: v => v + '%' } }, x: { grid: { display: false } } } },
+        plugins: [tipLabels((v, i) => i === lastShown ? v + '%' : '')] });
+    }
   }
 });
 ACTIONS.exportGroup = () => exportCsv(`群體彙總_${view.groupExport.name}`, view.groupExport.rows);
@@ -125,12 +161,22 @@ route('dashboard', {
     const active = w => new Set(inWeek(w).map(r => r.subject));
     const retained = [...active(1)].filter(x => active(0).has(x)).length;
     const mask = n => n > 0 && n < DB.settings.smallGroup ? null : n;
-    el.innerHTML = `<div class="row">${[['近 7 天活躍人數', mask(active(0).size) ?? '<5'], ['近 7 天量測次數', inWeek(0).length], ['人均每週量測', active(0).size >= DB.settings.smallGroup ? (inWeek(0).length / active(0).size).toFixed(1) : '—'], ['週留存', active(1).size >= DB.settings.smallGroup ? Math.round(retained / active(1).size * 100) + '%' : '—']].map(([t, v]) => `<div class="col-6 col-md-3">${card('', `<div class="small text-muted">${t}</div><div class="stat">${v}</div>`)}</div>`).join('')}</div>
+    // 次數也依當週活躍人數遮蔽：人數太少時，次數反映的是少數幾個人的量測行為
+    const weekCount = w => mask(active(w).size) == null ? null : inWeek(w).length;
+    el.innerHTML = `<div class="row">${[['近 7 天活躍人數', mask(active(0).size) ?? '<5'], ['近 7 天量測次數', weekCount(0) ?? '不顯示'], ['人均每週量測', active(0).size >= DB.settings.smallGroup ? (inWeek(0).length / active(0).size).toFixed(1) : '—'], ['週留存', active(1).size >= DB.settings.smallGroup ? Math.round(retained / active(1).size * 100) + '%' : '—']].map(([t, v]) => `<div class="col-6 col-md-3">${card('', `<div class="small text-muted">${t}</div><div class="stat">${v}</div>`)}</div>`).join('')}</div>
       <div class="row"><div class="col-lg-6">${card('每週活躍人數', '<div class="chart-box"><canvas id="d1"></canvas></div>')}</div><div class="col-lg-6">${card('每週量測次數', '<div class="chart-box"><canvas id="d2"></canvas></div>')}</div></div>
+      <div class="row"><div class="col-lg-6">${card('週留存率（上週有量測的人，本週仍有量測）', '<div class="chart-box"><canvas id="d3"></canvas></div>')}</div><div class="col-lg-6">${card('人均每週量測次數', '<div class="chart-box"><canvas id="d4"></canvas></div>')}</div></div>
       <p class="small text-muted">僅彙總。人數少於 ${DB.settings.smallGroup} 的資料點不顯示。營運指標另見「銷售分析」；不把「異常人數」設為業績指標。</p>`;
+    const retention = w => { const prev = active(w + 1); return prev.size >= DB.settings.smallGroup ? Math.round([...prev].filter(x => active(w).has(x)).length / prev.size * 100) : null; };
+    const perHead = w => active(w).size >= DB.settings.smallGroup ? +(inWeek(w).length / active(w).size).toFixed(1) : null;
     const labels = weeks.map(w => w === 0 ? '本週' : `${w} 週前`);
     chart('d1', { type: 'line', data: { labels, datasets: [{ label: '活躍人數', data: weeks.map(w => mask(active(w).size)), borderColor: moduleById('health').color }] }, options: { scales: { y: { beginAtZero: true } } } });
-    chart('d2', { type: 'bar', data: { labels, datasets: [{ label: '量測次數', data: weeks.map(w => inWeek(w).length), backgroundColor: moduleById('health').color }] } });
+    chart('d2', { type: 'bar', data: { labels, datasets: [{ label: '量測次數', data: weeks.map(weekCount), backgroundColor: moduleById('health').color }] }, options: { plugins: { legend: { display: false } }, scales: { x: { grid: { display: false } } } } });
+    const solo = { plugins: { legend: { display: false } } };
+    chart('d3', { type: 'line', data: { labels, datasets: [{ label: '週留存率', data: weeks.map(retention), borderColor: moduleById('health').color, backgroundColor: moduleById('health').color }] },
+      options: { ...solo, scales: { y: { min: 0, max: 100, ticks: { callback: v => v + '%' } } } } });
+    chart('d4', { type: 'line', data: { labels, datasets: [{ label: '人均每週量測次數', data: weeks.map(perHead), borderColor: moduleById('health').color, backgroundColor: moduleById('health').color }] },
+      options: { ...solo, scales: { y: { beginAtZero: true } } } });
   }
 });
 
@@ -191,11 +237,17 @@ route('daycare', {
     const watch = people.map(s => [s, careReasons(s)]).filter(([, r]) => r.length);
     const families = people.filter(s => DB.family[s.id]);
     const msgs = DB.familyMsgs.filter(m => people.some(s => s.id === m.subject));
+    const dateOf = n => { const d = new Date(DB.today + 'T00:00:00'); d.setDate(d.getDate() - n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+    const checkins = Array.from({ length: 14 }, (_, i) => 13 - i).map(n => [dateOf(n), new Set(people.flatMap(s => recordsOf(s.id)).filter(r => dayDiff(DB.today, r.time) === n).map(r => r.subject)).size]);
     el.innerHTML = `${pageNote('關懷提示只決定先關心誰，<strong>不是照護或醫療判斷</strong>。', '關懷提示只用來決定「今天先關心誰」，不是照護或醫療判斷。數值為估測值，完成場域驗證前不作為照護決定。家屬通知不含任何生理數值。')}
       <div class="row"><div class="col-lg-5">${card(`今日關懷名單（${watch.length} 人）`, watch.length ? `<ul class="list-unstyled mb-0">${watch.map(([s, r]) => `<li class="mb-2"><strong>${esc(s.name)}</strong><div>${r.map(x => badge(x, 'warning')).join(' ')}</div></li>`).join('')}</ul>` : '<span class="text-muted">目前沒有需要優先關心的長輩</span>')}
         ${card('家屬通知（FR-54，模擬）', `${table(['長輩', '家屬', '檢視授權', ''], families.map(s => { const f = DB.family[s.id]; return [esc(s.name), esc(f.name), `<label class="form-check form-switch mb-0"><input class="form-check-input" type="checkbox" data-change="familyView" data-sid="${s.id}" ${f.view ? 'checked' : ''}><span class="form-check-label small">${f.view ? '已授權' : '未授權'}</span></label>`, `<button class="btn btn-sm btn-outline-primary text-nowrap" data-act="familyNotify" data-sid="${s.id}">通知家屬</button>`]; }))}
           <p class="small text-muted mt-2">授權依本人或代簽人的書面授權登錄。通知只有本週報到次數。</p>${table(['時間', '收件家屬', '內容'], msgs.slice(0, 6).map(m => [m.time, esc(m.to), esc(m.text)]), '尚無通知紀錄')}`)}</div>
-      <div class="col-lg-7">${card('報到與量測', table(['長輩', '最近量測', '最近判定', ''], people.map(s => { const r = lastRecord(s.id); return [esc(s.name) + (activeConsent(s.id)?.proxy ? ' <small class="text-muted">（家屬代簽）</small>' : ''), r ? `${r.time.slice(0, 10)}（${dayDiff(DB.today, r.time)} 天前）` : '—', judgeMark(worstJudge(r)), `<button class="btn btn-sm btn-primary text-nowrap" data-act="daycareMeasure" data-sid="${s.id}">量測</button>`]; })) + '<p class="small text-muted mt-2 mb-0">家屬代簽的長輩沒有個人帳號，也不開放個人化商品推薦。</p>')}</div></div>`;
+      <div class="col-lg-7">${card('報到與量測', table(['長輩', '最近量測', '最近判定', ''], people.map(s => { const r = lastRecord(s.id); return [esc(s.name) + (activeConsent(s.id)?.proxy ? ' <small class="text-muted">（家屬代簽）</small>' : ''), r ? `${r.time.slice(0, 10)}（${dayDiff(DB.today, r.time)} 天前）` : '—', judgeMark(worstJudge(r)), `<button class="btn btn-sm btn-primary text-nowrap" data-act="daycareMeasure" data-sid="${s.id}">量測</button>`]; })) + '<p class="small text-muted mt-2 mb-0">家屬代簽的長輩沒有個人帳號，也不開放個人化商品推薦。</p>')}
+        ${card('近 14 天每日報到人數', `<div class="chart-box chart-sm"><canvas id="dcDaily"></canvas></div>${tableView(table(['日期', '報到人數'], checkins.map(([d, n]) => [d, n]).reverse()))}<p class="small text-muted mt-2 mb-0">以當天有量測紀錄計算（共 ${people.length} 位長輩）；沒有量測但有到據點的情形算不到。</p>`)}</div></div>`;
+    const top = Math.max(...checkins.map(([, n]) => n));
+    chart('dcDaily', { type: 'bar', data: { labels: checkins.map(([d]) => d.slice(5).replace('-', '/')), datasets: [{ label: '報到人數', data: checkins.map(([, n]) => n), backgroundColor: moduleById('health').color }] },
+      options: { layout: { padding: { top: 18 } }, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, ticks: { precision: 0 } }, x: { grid: { display: false } } } }, plugins: [tipLabels(v => v === top && v > 0 ? `最多 ${v} 人` : '')] });
   }
 });
 Object.assign(ACTIONS, {

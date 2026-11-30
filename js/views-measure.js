@@ -220,6 +220,64 @@ Object.assign(ACTIONS, {
   toHistory: el => { view.hsid = el.dataset.id; location.hash = '#/history'; }
 });
 
+/* 量測誤差提示：先回答「這個差異有沒有大過誤差」 */
+const DEMO_ERROR = { HR: 5, SBP: 10, DBP: 8, SPO2: 2, LAC: 0.4 }; // 虛構值，只用來試看畫面
+function errorNote(code, algo, device, diff) {
+  const band = errorBand(code, algo, device), demo = view.demoErr && DEMO_ERROR[code] != null;
+  const half = demo ? DEMO_ERROR[code] : band.half;
+  const text = half == null
+    ? `<strong>尚無法判斷</strong>這個差異是否超過量測誤差：參考儀器配對 ${band.n} 組，至少需要 ${DB.settings.errorMinPairs} 組。`
+    : Math.abs(diff) <= half ? `<strong>差異未超過量測誤差範圍</strong>（±${half}），不解讀為變化。`
+      : `<strong>差異超過量測誤差範圍</strong>（±${half}）。這不代表健康狀況改變，也無法說明原因。`;
+  return `<div class="alert alert-secondary py-2 small mt-2 mb-1 error-note">${demo ? '<strong>［試看：虛構誤差值］</strong>' : ''}${text}</div>
+    <label class="form-check small mb-0 no-print"><input type="checkbox" class="form-check-input" data-change="setView" data-key="demoErr" ${view.demoErr ? 'checked' : ''}><span class="form-check-label">用虛構誤差值試看判斷結果</span></label>
+    <div class="small text-muted">判斷方式與最低配對數為示範值，待場域驗證與醫護確認。</div>`;
+}
+
+/* 生活紀錄含用藥與身體不適，只有本人看得到；照護者、職安人員、健康管理員看趨勢時不帶出 */
+const isOwnTrend = sid => me().role === 'subject' && me().subject === sid;
+const myLifelogs = sid => isOwnTrend(sid) ? DB.lifelogs.filter(l => l.subject === sid) : [];
+function lifelogCard(sid, inRange) {
+  if (!isOwnTrend(sid)) return '';
+  const logs = myLifelogs(sid).filter(l => dayDiff(DB.today, l.date) < +view.days).sort((a, b) => b.date.localeCompare(a.date));
+  const sameDay = date => inRange.filter(r => r.time.startsWith(date) && countable(r, view.hm))
+    .map(r => `${r.time.slice(11, 16)} ${esc(r.context)} ${valueOf(r, view.hm).value}`).join('<br>') || '<span class="text-muted">沒有符合條件的量測</span>';
+  return card('生活紀錄對照（只有你看得到）', `${table(['日期', `當天${esc(metricBy(view.hm).name)}`, '睡眠（時）', '咖啡因（杯）', '運動', '用藥', '身體不適'],
+    logs.map(l => [l.date, sameDay(l.date), esc(l.sleep), esc(l.caffeine), esc(l.exercise || '—'), esc(l.med || '—'), esc(l.discomfort || '無')]), '這段期間沒有生活紀錄')}
+    <p class="small text-muted mb-0 mt-2">圖上時間標「＊」代表當天有生活紀錄。並列只供對照，關聯不等於因果。</p>`,
+    '<a class="btn btn-sm btn-outline-primary no-print" href="#/lifelog">填寫生活紀錄</a>');
+}
+
+let exerciseSessions = [];
+/** 每場一條線（前→中→後）。最近一場用主色，其餘灰色。 */
+function drawExercise() {
+  const list = exerciseSessions;
+  if (!list.length) return;
+  const phases = ['運動前', '運動中', '運動後'];
+  chart('exChart', { type: 'line', data: { labels: phases, datasets: list.map((x, i) => ({ label: x.date + (i === 0 ? '（最近）' : ''), data: phases.map(p => x.v[p]), borderColor: i ? SERIES_OTHER : SERIES[0], backgroundColor: i ? SERIES_OTHER : SERIES[0], order: i ? 1 : 0 })) },
+    options: { plugins: { legend: { labels: { usePointStyle: true, pointStyle: 'line', pointStyleWidth: 24 } } }, scales: { y: { title: { display: true, text: metricBy(view.hm).unit } } } } });
+}
+
+/* 運動前／中／後（FR-32）：同一天、同版本、同裝置且三個階段都有合格結果才算一場；同一階段多次取最後一次 */
+function exerciseCard(sid) {
+  const phases = ['運動前', '運動中', '運動後'];
+  exerciseSessions = [];
+  if (!recordsOf(sid).some(r => phases.includes(r.context))) return '';
+  const days = {};
+  recordsOf(sid).filter(r => phases.includes(r.context) && countable(r, view.hm) && dayDiff(DB.today, r.time) < +view.days && (view.algo === '全部' || r.algo === view.algo))
+    .forEach(r => { (days[[r.time.slice(0, 10), r.algo, r.device].join('｜')] ??= {})[r.context] = valueOf(r, view.hm).value; });
+  const sessions = Object.entries(days).filter(([, v]) => phases.every(p => v[p] != null)).sort(([a], [b]) => b.localeCompare(a))
+    .map(([k, v]) => { const [date, algo, device] = k.split('｜'); return { date, algo, device, v, change: Math.round((v['運動後'] - v['運動前']) * 100) / 100 }; });
+  exerciseSessions = sessions;
+  const sign = n => n > 0 ? `+${n}` : String(n);
+  // 每場先自己前後相減；跨版本或裝置的場次不合併取中位數
+  const comparable = new Set(sessions.map(x => x.algo + x.device)).size === 1;
+  const summary = sessions.length && comparable ? `<p class="mb-2">${sessions.length} 場的「運動後－運動前」中位數：<strong>${sign(stats(sessions.map(x => x.change)).median)}</strong></p>` : '';
+  const plot = sessions.length ? '<div class="chart-box chart-sm mb-2"><canvas id="exChart"></canvas></div>' : '';
+  return card('運動前／中／後比較（同一天配對）', `${summary}${plot}${table(['日期', ...phases, '後－前', '版本｜裝置'], sessions.map(x => [x.date, ...phases.map(p => x.v[p]), sign(x.change), `<small>${esc(x.algo)}｜${esc(x.device)}</small>`]), '這段期間沒有同一天完成三個階段的合格紀錄')}
+    <p class="small text-muted mb-0 mt-2">依上方的指標、期間與版本篩選，不受情境篩選影響。僅描述差異；沒有記錄運動強度的數值無法互相比較。</p>`);
+}
+
 /* ---------- 個人趨勢 ---------- */
 route('history', {
   title: '個人趨勢與基準線', icon: 'graph-up', roles: ['subject', 'care', 'ohs', 'hadmin'], stage: '2～3', fr: 'FR-30～32、34、70～72',
@@ -230,75 +288,106 @@ route('history', {
     logAccess(sid, '個人趨勢');
     const metrics = visibleMetrics();
     if (!metrics.find(m => m.code === view.hm)) view.hm = metrics[0]?.code;
-    view.days ??= 30; view.ctx ??= '全部'; view.lowq ??= true; view.period ??= '週'; view.algo ??= 'sim-1.1';
+    view.days ??= 30; view.lowq ??= true; view.period ??= '週'; view.algo ??= 'sim-1.1'; view.demoErr ??= false;
     const m = metricBy(view.hm);
+    // 預設選紀錄最多的單一情境（同數時靜止優先），避免一打開就把不同情境放在一起看
+    const contexts = [...new Set(recordsOf(sid).map(r => r.context))];
+    if (view.ctx !== '全部' && !contexts.includes(view.ctx)) {
+      const count = c => recordsOf(sid).filter(r => r.context === c && (view.algo === '全部' || r.algo === view.algo) && countable(r, view.hm)).length;
+      view.ctx = [...contexts].sort((a, b) => count(b) - count(a) || (b === '靜止') - (a === '靜止'))[0] ?? '全部';
+    }
     const inRange = recordsOf(sid).filter(r => dayDiff(DB.today, r.time) < +view.days && (view.ctx === '全部' || r.context === view.ctx) && (view.algo === '全部' || r.algo === view.algo));
-    const usable = inRange.filter(r => valueOf(r, view.hm) && (!view.lowq || r.quality >= DB.settings.minQuality));
-    const all = stats(usable.map(r => valueOf(r, view.hm).value));
-    const enough = enoughForTrend(usable);
-    const over = usable.filter(r => ['注意', '警示'].includes(valueOf(r, view.hm).judge)).length;
+    const shown = inRange.filter(r => valueOf(r, view.hm) && (!view.lowq || r.quality >= DB.settings.minQuality));
+    const good = inRange.filter(r => countable(r, view.hm));
+    // 情境、版本、裝置不同的紀錄分組計算與畫線，不合併
+    const keys = [...new Set(shown.map(compareKey))].sort();
+    const varies = f => new Set(shown.map(f)).size > 1;
+    const parts = [r => r.context, r => r.algo, r => r.device].filter((f, i) => varies(f) || (i === 0 && view.ctx === '全部'));
+    const groupName = key => { const r = shown.find(x => compareKey(x) === key); return parts.map(f => f(r)).join('｜') || r.context; };
+    const overPct = rs => Math.round(rs.filter(r => ['注意', '警示'].includes(valueOf(r, view.hm).judge)).length / rs.length * 100) + '%';
+    const byGroup = keys.map(k => { const rs = good.filter(r => compareKey(r) === k); return { key: k, name: groupName(k), rs, st: stats(rs.map(r => valueOf(r, view.hm).value)) }; }).filter(g => g.st);
+    const needText = `需至少 ${DB.settings.trendMinDays} 天、${DB.settings.trendMinCount} 次有效量測，不做趨勢結論。`;
+    const periodSummary = byGroup.length === 0 ? '<span class="text-muted">資料不足</span>'
+      : byGroup.length === 1 ? `<div class="stat">${byGroup[0].st.median} <small class="fs-6">中位數</small></div><div>有效樣本 ${byGroup[0].st.n} 次｜平均 ${byGroup[0].st.mean}｜${byGroup[0].st.min}～${byGroup[0].st.max}｜超出門檻 ${overPct(byGroup[0].rs)}</div>
+          ${enoughForTrend(byGroup[0].rs) ? '' : `<div class="alert alert-warning py-2 small mt-2 mb-0"><strong>資料不足</strong>：${needText}</div>`}`
+      : `<p class="small text-muted mb-2">條件包含 ${byGroup.length} 組不同的情境、版本或裝置，分開列出，不合併計算。</p>${table(['組別', '次數', '中位數', '超出門檻'], byGroup.map(g => [esc(g.name) + (enoughForTrend(g.rs) ? '' : ' <small class="text-muted">資料不足</small>'), g.st.n, g.st.median, overPct(g.rs)]))}`;
 
-    // 基準線與趨勢提示須同情境
-    let baseline = '<span class="text-muted">請先選定單一情境才能計算基準線。</span>';
-    if (view.ctx !== '全部') {
-      const recent = usable.slice(-DB.settings.baselineN);
-      if (!enoughForTrend(recent)) baseline = '<span class="text-muted">資料不足，不計算基準線。</span>';
+    // 基準線與趨勢提示：同情境、版本、裝置；基準不含用來比較的最近 3 次，也不受畫面期間限制
+    let baseline = '<span class="text-muted">請先選定單一情境與演算法版本，才能計算基準線。</span>', band = null;
+    if (view.ctx !== '全部' && view.algo !== '全部') {
+      const same = recordsOf(sid).filter(r => r.context === view.ctx && r.algo === view.algo && countable(r, view.hm));
+      const device = same.at(-1)?.device;
+      const pool = same.filter(r => r.device === device);
+      const last = pool.slice(-3), base = pool.slice(0, -3).slice(-DB.settings.baselineN);
+      if (last.length < 3 || !enoughForTrend(base)) baseline = `<span class="text-muted">資料不足，不計算基準線。扣掉最近 3 次後，還需至少分布在 ${DB.settings.trendMinDays} 天的 ${DB.settings.trendMinCount} 次有效量測。</span>`;
       else {
-        const st = stats(recent.map(r => valueOf(r, view.hm).value));
-        const last3 = stats(usable.slice(-3).map(r => valueOf(r, view.hm).value));
-        const diff = Math.round((last3.median - st.median) * 100) / 100;
-        baseline = `最近 ${st.n} 次「${esc(view.ctx)}」有效量測：中位數 <strong>${st.median}</strong> ${m.unit}，波動（標準差）${st.sd}。<br>最近 3 次中位數比個人基準${diff === 0 ? '相同' : diff > 0 ? `高 ${diff}` : `低 ${-diff}`}（比較期間 ${usable.slice(-3)[0].time.slice(0, 10)}～${usable.slice(-1)[0].time.slice(0, 10)}，樣本 3 次）。`;
+        const values = rs => rs.map(r => valueOf(r, view.hm).value);
+        const st = stats(values(base)), now = stats(values(last));
+        const diff = Math.round((now.median - st.median) * 100) / 100;
+        const span = rs => `${rs[0].time.slice(0, 10)}～${rs.at(-1).time.slice(0, 10)}`;
+        band = { lo: Math.round((st.median - st.sd) * 100) / 100, hi: Math.round((st.median + st.sd) * 100) / 100, device, last: new Set(last.map(r => r.id)) };
+        baseline = `基準：「${esc(view.ctx)}」先前 ${st.n} 次有效量測（${span(base)}，${esc(view.algo)}、${esc(device)}）的中位數 <strong>${st.median}</strong> ${m.unit}，波動（標準差）${st.sd}。<br>最近 3 次（${span(last)}）中位數 ${now.median}，${diff === 0 ? '和基準相同' : `比基準${diff > 0 ? '高' : '低'} ${Math.abs(diff)}`}。${errorNote(view.hm, view.algo, device, diff)}`;
       }
     }
 
-    const key = r => view.period === '日' ? r.time.slice(0, 10) : view.period === '月' ? r.time.slice(0, 7) : (() => { const d = new Date(r.time.slice(0, 10) + 'T00:00:00'); d.setDate(d.getDate() - (d.getDay() + 6) % 7); return `${d.getMonth() + 1}/${d.getDate()} 當週`; })();
-    const groups = {};
-    usable.forEach(r => (groups[key(r)] ??= []).push(r));
-    const summary = Object.entries(groups).reverse().map(([k, rs]) => {
-      const st = stats(rs.map(r => valueOf(r, view.hm).value));
-      const o = rs.filter(r => ['注意', '警示'].includes(valueOf(r, view.hm).judge)).length;
-      return [k, st.n, st.mean, st.median, st.min, st.max, st.sd, Math.round(o / st.n * 100) + '%'];
-    });
-
-    // 運動前→中→後（FR-32）：同一天依序配對
-    const phases = ['運動前', '運動中', '運動後'];
-    const exercise = phases.map(p => stats(recordsOf(sid).filter(r => r.context === p && valueOf(r, view.hm) && r.quality >= DB.settings.minQuality).map(r => valueOf(r, view.hm).value)));
+    // 圖上只有一條線、且和基準同一台裝置時才畫基準帶
+    const showBand = band && keys.length === 1 && keys[0].endsWith('｜' + band.device);
+    const periodOf = r => view.period === '日' ? r.time.slice(0, 10) : view.period === '月' ? r.time.slice(0, 7) : (() => { const d = new Date(r.time.slice(0, 10) + 'T00:00:00'); d.setDate(d.getDate() - (d.getDay() + 6) % 7); return `${d.getMonth() + 1}/${d.getDate()} 當週`; })();
+    const periods = {};
+    good.forEach(r => (periods[periodOf(r)] ??= []).push(r));
+    const grouped = byGroup.length > 1;
+    const summary = Object.entries(periods).reverse().flatMap(([k, rs]) => byGroup.map(g => {
+      const own = rs.filter(r => compareKey(r) === g.key);
+      const st = stats(own.map(r => valueOf(r, view.hm).value));
+      return st && [k, ...(grouped ? [esc(g.name)] : []), st.n, st.mean, st.median, st.min, st.max, st.sd, overPct(own)];
+    }).filter(Boolean));
 
     el.innerHTML = `${DISCLAIMER}${card('', `<div class="row g-2 align-items-end">
         <div class="col-md-3">${selector}</div>
         <div class="col-md-2"><label class="form-label">指標</label><select class="form-select" data-change="setView" data-key="hm">${opts(metrics.map(x => [x.code, x.name]), view.hm)}</select></div>
         <div class="col-md-2"><label class="form-label">期間</label><select class="form-select" data-change="setView" data-key="days">${opts([[7, '近 7 天'], [30, '近 30 天'], [90, '近 90 天']], view.days)}</select></div>
-        <div class="col-md-2"><label class="form-label">情境</label><select class="form-select" data-change="setView" data-key="ctx">${opts(['全部', ...new Set(recordsOf(sid).map(r => r.context))], view.ctx)}</select></div>
+        <div class="col-md-2"><label class="form-label">情境</label><select class="form-select" data-change="setView" data-key="ctx">${opts(['全部', ...contexts], view.ctx)}</select></div>
         <div class="col-md-2"><label class="form-label">演算法版本</label><select class="form-select" data-change="setView" data-key="algo">${opts(['sim-1.1', 'sim-1.0', '全部'], view.algo)}</select></div>
         <div class="col-md-1"><label class="form-check"><input type="checkbox" class="form-check-input" data-change="setView" data-key="lowq" ${view.lowq ? 'checked' : ''}><span class="form-check-label small">排除低品質</span></label></div></div>
-        ${view.algo === '全部' ? '<div class="alert alert-warning py-2 small mt-2 mb-0">不同演算法版本的數值分開畫線，不串成同一條趨勢。</div>' : ''}`)}
+        ${view.algo === '全部' || view.ctx === '全部' ? '<div class="alert alert-warning py-2 small mt-2 mb-0">不同情境、演算法版本或裝置的數值分開畫線與計算，不串成同一條趨勢。</div>' : ''}`)}
       <div class="row">
-        <div class="col-lg-8">${card(`${esc(m?.name)} 趨勢（${m?.unit}）`, usable.length ? '<div class="chart-box"><canvas id="trend"></canvas></div><div class="small text-muted mt-1">虛線為各次量測當時適用的門檻（橘＝注意、紅＝警示）。</div>' : '<div class="text-muted">此條件沒有可用資料</div>')}</div>
-        <div class="col-lg-4">${card('期間摘要', all ? `<div class="stat">${all.median} <small class="fs-6">中位數</small></div><div>有效樣本 ${all.n} 次｜平均 ${all.mean}｜${all.min}～${all.max}｜超出門檻 ${Math.round(over / all.n * 100)}%</div>
-          ${enough ? '' : `<div class="alert alert-warning py-2 small mt-2 mb-0"><strong>資料不足</strong>：需至少 ${DB.settings.trendMinDays} 天、${DB.settings.trendMinCount} 次有效量測，不做趨勢結論。</div>`}` : '<span class="text-muted">資料不足</span>')}${card('個人基準線', baseline)}</div>
+        <div class="col-lg-8">${card(`${esc(m?.name)} 趨勢（${m?.unit}）`, shown.length ? `<div class="chart-box"><canvas id="trend"></canvas></div><div class="small text-muted mt-1">虛線為各次量測當時適用的門檻（橘＝注意、紅＝警示）。${showBand ? '淺色帶是個人基準範圍（基準中位數 ± 1 個標準差），較大的點是和基準比較的最近 3 次。' : ''}${keys.length > SERIES.length ? `超過 ${SERIES.length} 組時，其餘組別用灰色和不同點形狀表示，建議選定單一情境。` : ''}</div>` : '<div class="text-muted">此條件沒有可用資料</div>')}</div>
+        <div class="col-lg-4">${card('期間摘要', periodSummary)}${card('個人基準線', baseline)}</div>
       </div>
-      ${card(`彙總（${view.period}）`, table(['期間', '有效樣本', '平均', '中位數', '最小', '最大', '標準差', '超出門檻'], summary),
+      ${lifelogCard(sid, inRange)}
+      ${card(`彙總（${view.period}）`, table(['期間', ...(grouped ? ['組別'] : []), '有效樣本', '平均', '中位數', '最小', '最大', '標準差', '超出門檻'], summary),
         ['日', '週', '月'].map(p => `<button class="btn btn-sm ${view.period === p ? 'btn-primary' : 'btn-outline-primary'}" data-act="setView" data-key="period" data-value="${p}">${p}</button>`).join(' '))}
-      ${exercise.some(Boolean) ? card('運動前／中／後比較（FR-32）', table(['階段', '有效樣本', '中位數', '最小～最大'], phases.map((p, i) => exercise[i] ? [p, exercise[i].n, exercise[i].median, `${exercise[i].min}～${exercise[i].max}`] : [p, 0, '資料不足', '—'])) + '<p class="small text-muted mb-0 mt-2">僅描述差異；沒有記錄運動強度的數值無法互相比較。</p>') : ''}
+      ${exerciseCard(sid)}
       ${card('量測紀錄', table(['時間', '情境', ...metrics.map(x => esc(x.name)), '品質', '版本', '判定使用門檻'], [...inRange].reverse().slice(0, 15).map(r => [r.time, r.context, ...metrics.map(x => valueCell(r, x.code)), r.quality < DB.settings.minQuality ? badge(r.quality + ' 低', 'warning') : r.quality, r.algo, `<small>${r.values[view.hm]?.thr ?? '—'}</small>`])),
         '<button class="btn btn-sm btn-outline-success no-print" data-act="exportPersonal"><i class="bi bi-file-earmark-spreadsheet me-1"></i>匯出 CSV</button> <button class="btn btn-sm btn-outline-secondary no-print" data-act="printPage">列印／PDF</button>')}`;
 
-    if (usable.length) {
-      const labels = usable.map(r => r.time.slice(5, 16));
-      const line = (label, color, data, extra = {}) => Object.assign({ label, data, borderColor: color, backgroundColor: color, borderWidth: 2, pointRadius: 3, tension: .2 }, extra);
-      const algos = [...new Set(usable.map(r => r.algo))];
-      const sets = algos.map((a, i) => line(`量測值（${a}）`, [moduleById('health').color, '#31607a'][i % 2], usable.map(r => r.algo === a ? valueOf(r, view.hm).value : null), { spanGaps: false }));
-      const ths = usable.map(r => findThreshold(view.hm, s, r.context, r.site, r.time.slice(0, 10)));
+    if (shown.length) {
+      const logged = new Set(myLifelogs(sid).map(l => l.date));
+      const labels = shown.map(r => r.time.slice(5, 16) + (logged.has(r.time.slice(0, 10)) ? ' ＊' : ''));
+      const line = (label, color, data, extra = {}) => Object.assign({ label, data, borderColor: color, backgroundColor: color, tension: 0 }, extra);
+      // 同一組的點才連成線；前 3 組用不同顏色，其餘灰色，並用點的形狀區分
+      const sets = keys.map((k, i) => line(`量測值（${groupName(k)}）`, seriesColor(i), shown.map(r => compareKey(r) === k ? valueOf(r, view.hm).value : null),
+        { spanGaps: true, pointStyle: SHAPES[i % SHAPES.length], pointRadius: showBand ? shown.map(r => band.last.has(r.id) ? 7 : 4) : 4 }));
+      const ths = shown.map(r => findThreshold(view.hm, s, r.context, r.site, r.time.slice(0, 10)));
       [['watchHi', '注意上限', '#d97706'], ['watchLo', '注意下限', '#d97706'], ['alertHi', '警示上限', '#dc2626'], ['alertLo', '警示下限', '#dc2626']].forEach(([k, label, color]) => {
         const data = ths.map(t => t?.[k] ?? null);
-        const values = usable.map(r => valueOf(r, view.hm).value), lo = Math.min(...values), hi = Math.max(...values), pad = (hi - lo || 1) * 1.5;
-        if (data.some(v => v != null && v >= lo - pad && v <= hi + pad)) sets.push(line(label, color, data, { borderDash: [6, 4], pointRadius: 0, borderWidth: 1 }));
+        const values = shown.map(r => valueOf(r, view.hm).value), lo = Math.min(...values), hi = Math.max(...values), pad = (hi - lo || 1) * 1.5;
+        if (data.some(v => v != null && v >= lo - pad && v <= hi + pad)) sets.push(line(label, color, data, { borderDash: [6, 4], pointRadius: 0, pointHitRadius: 0, borderWidth: 1 }));
       });
+      if (showBand) {
+        const wash = color => color + '22';
+        sets.push(line('', 'transparent', shown.map(() => band.lo), { band: true, pointRadius: 0, pointHitRadius: 0, order: 10 }),
+          line('個人基準範圍', 'transparent', shown.map(() => band.hi), { band: true, pointRadius: 0, pointHitRadius: 0, order: 10, fill: '-1', backgroundColor: wash(SERIES[0]) }));
+      }
       // 圖例畫成線段，虛線門檻在圖例中也呈現虛線
       // 使用線段圖例時，Chart.js 取的是資料點樣式，虛線設定要自己帶入
-      const legendLabels = c => Chart.defaults.plugins.legend.labels.generateLabels(c).map(item => Object.assign(item, { lineDash: c.data.datasets[item.datasetIndex].borderDash || [], lineWidth: 2 }));
-      chart('trend', { type: 'line', data: { labels, datasets: sets }, options: { plugins: { legend: { labels: { usePointStyle: true, pointStyle: 'line', pointStyleWidth: 32, generateLabels: legendLabels } } } } });
+      const legendLabels = c => Chart.defaults.plugins.legend.labels.generateLabels(c).filter(item => item.text)
+        .map(item => { const ds = c.data.datasets[item.datasetIndex]; return Object.assign(item, ds.band ? { pointStyle: 'rect', fillStyle: ds.backgroundColor, strokeStyle: ds.backgroundColor } : { lineDash: ds.borderDash || [], lineWidth: 2 }); });
+      chart('trend', { type: 'line', data: { labels, datasets: sets }, options: { plugins: {
+        legend: { labels: { usePointStyle: true, pointStyle: 'line', pointStyleWidth: 32, generateLabels: legendLabels } },
+        tooltip: { filter: item => !item.dataset.band && item.raw != null } } } });
     }
+    drawExercise();
   }
 });
 Object.assign(ACTIONS, {
